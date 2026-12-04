@@ -11,6 +11,8 @@ import (
 func SetClientForTesting(c *forgejo_sdk.Client) {
 	clientMu.Lock()
 	client = c
+	clientInjected = c != nil
+	clientVersion = ""
 	clientMu.Unlock()
 	resetSettingsCacheForTesting()
 }

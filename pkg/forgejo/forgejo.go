@@ -2,6 +2,7 @@ package forgejo
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -15,6 +16,11 @@ import (
 var (
 	client   *forgejo.Client
 	clientMu sync.Mutex
+	// clientInjected marks a client set by SetClientForTesting, which then
+	// serves every call without a credential of its own.
+	clientInjected bool
+	// clientVersion caches the server version for operatorClientForCall.
+	clientVersion string
 )
 
 type contextKey string
@@ -73,23 +79,29 @@ func Client(ctx context.Context) (*forgejo.Client, error) {
 		return nil, err
 	}
 
+	shared, injected, err := singletonClient()
+	if err != nil || injected || AnswersFrom(ctx) == nil {
+		return shared, err
+	}
+	return operatorClientForCall(ctx, shared)
+}
+
+// singletonClient returns the shared client built with the operator's own
+// credential, creating it on first use. injected reports a client set by
+// SetClientForTesting.
+func singletonClient() (c *forgejo.Client, injected bool, err error) {
 	clientMu.Lock()
 	defer clientMu.Unlock()
 
 	if client != nil {
-		return client, nil
+		return client, clientInjected, nil
 	}
 
-	// Use configured user agent or default to forgejo-mcp/<version>
-	userAgent := flag.UserAgent
-	if userAgent == "" {
-		userAgent = "forgejo-mcp/" + flag.Version
-	}
-
-	c, err := forgejo.NewClient(flag.URL, clientOptions(
+	ua := userAgent()
+	c, err = forgejo.NewClient(flag.URL, clientOptions(
 		forgejo.SetHTTPClient(sdkHTTPClient),
 		forgejo.SetToken(flag.Token),
-		forgejo.SetUserAgent(userAgent),
+		forgejo.SetUserAgent(ua),
 	)...)
 	if err != nil {
 		log.Error("Failed to create Forgejo client",
@@ -99,15 +111,66 @@ func Client(ctx context.Context) (*forgejo.Client, error) {
 		// Never fatal: the caller decides. At startup, RegisterTool's connection
 		// test turns this into a clean "connection test failed" exit; in tests it
 		// stays an ordinary error instead of killing the test binary.
-		return nil, fmt.Errorf("create forgejo client: %w", err)
+		return nil, false, fmt.Errorf("create forgejo client: %w", err)
 	}
 	client = c
 	log.Info("Successfully created Forgejo client",
 		log.SanitizedURLField("url", flag.URL),
 		log.BoolField("token_configured", flag.Token != ""),
-		log.StringField("user_agent", userAgent),
+		log.StringField("user_agent", ua),
 	)
-	return client, nil
+	return client, false, nil
+}
+
+// operatorClientForCall builds a client with the operator's credential for one
+// call. An SDK client sends every request with the context it was built with,
+// so the shared client cannot carry the call's Answers. Cancellation is cut
+// off, as it is for the shared client.
+//
+// The client is told the server version, so building it costs no request. Where
+// no version is recorded, the shared client is asked once per process. If that
+// fails the shared client serves the call, which then records no answers.
+func operatorClientForCall(ctx context.Context, shared *forgejo.Client) (*forgejo.Client, error) {
+	opts := []forgejo.ClientOption{
+		forgejo.SetHTTPClient(sdkHTTPClient),
+		forgejo.SetContext(context.WithoutCancel(ctx)),
+		forgejo.SetToken(flag.Token),
+		forgejo.SetUserAgent(userAgent()),
+	}
+	if knownServerVersion() == "" {
+		v, err := sharedClientVersion(shared)
+		if err != nil {
+			log.WarnCtx(ctx, "Could not read the Forgejo version; using the shared client",
+				log.ErrorField(err),
+			)
+			return shared, nil
+		}
+		opts = append(opts, forgejo.SetForgejoVersion(v))
+	}
+	c, err := forgejo.NewClient(flag.URL, clientOptions(opts...)...)
+	if err != nil {
+		return nil, fmt.Errorf("create forgejo client: %w", err)
+	}
+	return c, nil
+}
+
+// sharedClientVersion returns the server version as the shared client sees it,
+// asking for it only the first time.
+func sharedClientVersion(shared *forgejo.Client) (string, error) {
+	clientMu.Lock()
+	defer clientMu.Unlock()
+	if clientVersion != "" {
+		return clientVersion, nil
+	}
+	v, _, err := shared.ServerVersion()
+	if err != nil {
+		return "", err
+	}
+	if v == "" {
+		return "", errors.New("empty server version")
+	}
+	clientVersion = v
+	return v, nil
 }
 
 // GetBaseURL returns the base URL of the Forgejo instance.
