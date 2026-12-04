@@ -86,6 +86,15 @@ func (t *rejectionTransport) RoundTrip(req *http.Request) (*http.Response, error
 	return resp, nil
 }
 
+// newSDKTransport is the transport of sdkHTTPClient over base, or over
+// http.DefaultTransport where base is nil.
+func newSDKTransport(base http.RoundTripper) http.RoundTripper {
+	return &answerTransport{base: &rejectionTransport{base: base}}
+}
+
 // sdkHTTPClient is the HTTP client every SDK client is built with. It is
 // shared so that keep-alive connections survive across per-request clients.
-var sdkHTTPClient = &http.Client{Transport: &rejectionTransport{}, CheckRedirect: checkRedirect}
+var sdkHTTPClient = &http.Client{
+	Transport:     newSDKTransport(nil),
+	CheckRedirect: checkRedirect,
+}

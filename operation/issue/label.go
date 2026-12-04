@@ -364,7 +364,7 @@ func DeleteRepoLabelFn(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallT
 	resp, err := client.DeleteLabel(owner, repo, id)
 	if err != nil {
 		if resp != nil && resp.StatusCode == http.StatusNotFound {
-			return to.ErrorResult(fmt.Errorf("label %d not found", id))
+			return to.ErrorResult(fmt.Errorf("label %d not found: %w", id, err))
 		}
 		return to.ErrorResult(fmt.Errorf("delete repo label: %w", err))
 	}

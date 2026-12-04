@@ -67,3 +67,63 @@ func TestOperatorClientForACallAsksForTheVersionOnlyOnce(t *testing.T) {
 		t.Fatalf("shared client replaced: %v", err)
 	}
 }
+
+// The recorded SDK error text must be the one the SDK really returns, or SDK
+// errors are no longer recognised as Forgejo's answer. What is shown to the
+// caller is Forgejo's message, without the token.
+func TestRecordedAnswersMatchTheSDKError(t *testing.T) {
+	const token = "secret-token-canary"
+	cases := map[string]struct {
+		body, message string
+	}{
+		"message":    {`{"message":"no such thing"}`, "no such thing"},
+		"empty":      {`{"message":""}`, ""},
+		"no message": {`{"errors":["x"]}`, `{"errors":["x"]}`},
+		"not JSON":   {`upstream down`, "upstream down"},
+		"echo":       {`{"message":"bad ` + token + `"}`, "bad " + redactedToken},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v1/version" {
+					_, _ = w.Write([]byte(`{"version":"16.0.3"}`))
+					return
+				}
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(srv.Close)
+			savedURL := flag.URL
+			flag.URL = srv.URL
+			t.Cleanup(func() { flag.URL = savedURL })
+
+			answers := &Answers{}
+			c, err := Client(WithToken(WithAnswers(context.Background(), answers), token))
+			if err != nil {
+				t.Fatalf("client: %v", err)
+			}
+			_, _, err = c.GetMyUserInfo()
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			answer, ok := answers.BySDKError(err.Error())
+			if !ok {
+				t.Fatalf("no recorded answer for the SDK error %q", err)
+			}
+			if answer.StatusCode != http.StatusConflict || answer.Message != tc.message {
+				t.Fatalf("answer = %d %q, want 409 %q", answer.StatusCode, answer.Message, tc.message)
+			}
+		})
+	}
+}
+
+// TLS setup replaces the SDK transport, which must keep recording answers.
+func TestConfiguredTLSKeepsRecordingAnswers(t *testing.T) {
+	savedURL := flag.URL
+	flag.URL = "https://forge.example"
+	t.Cleanup(func() { flag.URL = savedURL })
+	configure(t, TLSSettings{CAFile: writeFile(t, "ca.pem", newTestCA(t, "forge CA").pem)})
+	if _, ok := sdkHTTPClient.Transport.(*answerTransport); !ok {
+		t.Fatalf("SDK transport after ConfigureTLS = %T, want *answerTransport", sdkHTTPClient.Transport)
+	}
+}

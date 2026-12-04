@@ -67,7 +67,7 @@ func ConfigureTLS(s TLSSettings, forgeURL string) (*TLSSummary, error) {
 	}
 	base := http.DefaultTransport.(*http.Transport).Clone()
 	base.TLSClientConfig = cfg
-	sdkHTTPClient.Transport = &rejectionTransport{base: base}
+	sdkHTTPClient.Transport = newSDKTransport(base)
 	rawHTTPClient.Transport = &rejectionTransport{base: base}
 	return summary, nil
 }

@@ -117,7 +117,7 @@ func MyToolFn(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult
     // Call Forgejo API
     result, _, err := forgejo.Client().SomeMethod(owner, repo, int(limit))
     if err != nil {
-        return to.ErrorResult(fmt.Errorf("operation failed: %v", err))
+        return to.ErrorResult(fmt.Errorf("operation failed: %w", err))
     }
 
     // Return formatted result
@@ -165,8 +165,44 @@ Use helpers from `pkg/to/`:
 return to.TextResult(data)
 
 // Error response
-return to.ErrorResult(fmt.Errorf("something went wrong: %v", err))
+return to.ErrorResult(fmt.Errorf("something went wrong: %w", err))
 ```
+
+### Error Handling
+
+A tool call fails in one of two ways:
+
+| Failure | What the client gets |
+| --- | --- |
+| Forgejo answered with an HTTP error (404, 403, 409, 422, 5xx, …) | A tool result with `isError: true` and the text `Forgejo returned HTTP <status>: <Forgejo's message>` |
+| Anything else: invalid or missing arguments, marshalling or programming errors, no response from Forgejo | A JSON-RPC protocol error (`-32603`) |
+| Forgejo refused the caller's credential (401) | A protocol error, `-32004` in passthrough mode; see `operation/rejection.go` |
+
+A new tool gets this without extra code, as long as its handler:
+
+- gets its SDK client from `forgejo.Client(ctx)` with the handler's own `ctx`,
+  or uses the raw-HTTP helpers with that `ctx`;
+- returns the failure through `to.ErrorResult`;
+- keeps the error chain intact: pass `err` itself, or wrap it with `%w`.
+
+`forgejoErrorToolMiddleware` (`operation/toolerror.go`) recognises a raw-HTTP
+failure by its type, `*forgejo.HTTPError`. The SDK's errors carry neither a type
+nor a status, so the SDK transport records every error response of the call and
+the middleware matches the innermost error text against them. An error that
+matches nothing stays a protocol error. These break the match:
+
+- wrapping with `%v` or `%s`, or building a new error from `err.Error()`;
+- replacing the SDK error with one of your own, e.g. `errors.New("not found")`;
+- returning `nil, err` without `to.ErrorResult`;
+- SDK methods that word a failure themselves (`forbidden`,
+  `workflow not found`, …) or report it only as a `false` return. Of those
+  wordings only `unexpected Status: N` is recognised;
+- an SDK upgrade that rewords its errors (`TestRecordedAnswersMatchTheSDKError`
+  fails then).
+
+Only the status and Forgejo's message reach the result; the context you add
+with `fmt.Errorf` is logged, not returned. Resource reads are not affected:
+they map errors with `resource.MapForgejoError`.
 
 ### Shared Parameter Descriptions
 

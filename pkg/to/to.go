@@ -2,6 +2,7 @@ package to
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"git.b4mad.industries/agentic-forges/forgejo-mcp/v3/pkg/log"
@@ -41,7 +42,23 @@ func SafeTextResult(v any) (*mcp.CallToolResult, error) {
 	return mcp.NewToolResultText(fmt.Sprintf(`{"Result":%s}`, jsonStr)), nil
 }
 
+// ErrorResult ends a tool call with err. Where err is Forgejo's HTTP error
+// answer, the tool middleware turns it into a result with isError set;
+// anything else stays a JSON-RPC protocol error. To be recognised, wrap the
+// Forgejo error with %w.
 func ErrorResult(err error) (*mcp.CallToolResult, error) {
 	log.Errorf(err.Error())
-	return nil, err
+	return nil, &reportedError{err}
+}
+
+// reportedError marks an error a handler reported through ErrorResult.
+type reportedError struct{ err error }
+
+func (e *reportedError) Error() string { return e.err.Error() }
+func (e *reportedError) Unwrap() error { return e.err }
+
+// IsReported reports whether err came through ErrorResult.
+func IsReported(err error) bool {
+	var reported *reportedError
+	return errors.As(err, &reported)
 }

@@ -508,6 +508,8 @@ func newMCPServer(version string) *server.MCPServer {
 		server.WithLogging(),
 		server.WithResourceCapabilities(false, false),
 		server.WithToolHandlerMiddleware(rejectionToolMiddleware),
+		// Inside rejectionToolMiddleware: the first one registered is outermost.
+		server.WithToolHandlerMiddleware(forgejoErrorToolMiddleware),
 		server.WithResourceHandlerMiddleware(rejectionResourceMiddleware),
 	)
 }

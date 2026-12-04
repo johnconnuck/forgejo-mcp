@@ -310,7 +310,7 @@ func EditRepoHookFn(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallTool
 	resp, err := client.EditRepoHook(owner, repo, int64(idF), opt)
 	if err != nil {
 		if resp != nil {
-			return to.ErrorResult(fmt.Errorf("edit repo hook %d %s", resp.StatusCode, err.Error()))
+			return to.ErrorResult(fmt.Errorf("edit repo hook %d %w", resp.StatusCode, err))
 		}
 		return to.ErrorResult(fmt.Errorf("edit repo hook: %w", err))
 	}

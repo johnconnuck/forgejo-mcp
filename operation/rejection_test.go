@@ -257,8 +257,19 @@ func TestInsufficientScopeIsNotARejection(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want 200", resp.StatusCode)
 	}
-	if reply.Error == nil || reply.Error.Code == credentialRejectedCode {
-		t.Fatalf("reply error = %+v, want an ordinary error", reply.Error)
+	if got := resp.Header.Get("WWW-Authenticate"); got != "" {
+		t.Fatalf("WWW-Authenticate = %q, want none", got)
+	}
+	// No JSON-RPC error at all, so no -32004 either.
+	var result struct {
+		IsError bool `json:"isError"`
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if reply.Error != nil || json.Unmarshal(reply.Result, &result) != nil || !result.IsError ||
+		len(result.Content) != 1 || !strings.Contains(result.Content[0].Text, "HTTP 403") {
+		t.Fatalf("reply = %s / %+v, want a result with isError naming the 403", reply.Result, reply.Error)
 	}
 }
 
